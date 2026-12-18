@@ -1,0 +1,119 @@
+version: 2.1
+
+parameters:
+  run_full_build:
+    type: boolean
+    default: false
+
+jobs:
+  quick-check:
+    docker:
+      - image: ubuntu:22.04
+    resource_class: medium
+    steps:
+      - run:
+          name: Install check dependencies
+          command: |
+            set -Eeuo pipefail
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              bash bc bison build-essential bzip2 ca-certificates cpio curl \
+              device-tree-compiler file flex gawk git gzip libncurses-dev \
+              libssl-dev mtd-utils openssh-client patch perl pkg-config \
+              python3 rsync tar unzip wget xz-utils
+      - checkout
+      - run:
+          name: Validate external tree defconfigs
+          command: |
+            set -Eeuo pipefail
+            rm -rf /tmp/buildroot
+            git clone --depth 1 --branch 2022.11.1 https://github.com/buildroot/buildroot.git /tmp/buildroot
+            export BR_BOUFFALO_OVERLAY_PATH="$PWD"
+            for target in pine64_ox64_defconfig pine64_ox64_full_defconfig; do
+              out="/tmp/buildroot-output-$target"
+              rm -rf "$out"
+              make -C /tmp/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH" "$target"
+              test -s "$out/.config"
+              make -C /tmp/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH" olddefconfig
+            done
+
+  full-build:
+    parameters:
+      target:
+        type: string
+        default: pine64_ox64_defconfig
+    machine:
+      image: ubuntu-2204:current
+    resource_class: large
+    steps:
+      - checkout
+      - run:
+          name: Install build dependencies
+          command: |
+            set -Eeuo pipefail
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              bc bison build-essential bzip2 ca-certificates cpio curl \
+              device-tree-compiler file flex gawk git gzip libncurses-dev \
+              libssl-dev lz4 mtd-utils openssh-client patch perl pkg-config \
+              python3 rsync tar unzip wget xz-utils
+      - run:
+          name: Check out Buildroot
+          command: |
+            set -Eeuo pipefail
+            rm -rf /home/circleci/buildroot
+            git clone --depth 1 --branch 2022.11.1 https://github.com/buildroot/buildroot.git /home/circleci/buildroot
+      - restore_cache:
+          keys:
+            - buildroot-bouffalo-v1-{{ checksum "external.desc" }}-{{ checksum "external.mk" }}-<< parameters.target >>
+            - buildroot-bouffalo-v1-<< parameters.target >>
+            - buildroot-bouffalo-v1-
+      - run:
+          name: Build target
+          command: |
+            set -Eeuo pipefail
+            export BR_BOUFFALO_OVERLAY_PATH="$PWD"
+            out="/home/circleci/output-<< parameters.target >>"
+            make -C /home/circleci/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH" "<< parameters.target >>"
+            make -C /home/circleci/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH"
+            make -C /home/circleci/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH" sdk
+            make -C /home/circleci/buildroot O="$out" BR2_EXTERNAL="$BR_BOUFFALO_OVERLAY_PATH" ccache-stats
+          no_output_timeout: 240m
+      - save_cache:
+          key: buildroot-bouffalo-v1-{{ checksum "external.desc" }}-{{ checksum "external.mk" }}-<< parameters.target >>
+          paths:
+            - /home/circleci/buildroot/dl
+            - /home/circleci/.buildroot-ccache
+      - run:
+          name: Pack artifacts
+          command: |
+            set -Eeuo pipefail
+            images="/home/circleci/output-<< parameters.target >>/images"
+            mkdir -p ci-artifacts/images
+            cp -a "$images/." ci-artifacts/images/
+            cd ci-artifacts/images
+            if [ -f sdcard.img ]; then
+              xz -z sdcard.img
+              mv sdcard.img.xz "sdcard-<< parameters.target >>.img.xz"
+            fi
+            if [ -f Image ]; then
+              lz4 -9 -f Image "Image-<< parameters.target >>.lz4"
+            fi
+            ls -lah
+      - store_artifacts:
+          path: ci-artifacts/images
+          destination: images-<< parameters.target >>
+
+workflows:
+  checks:
+    jobs:
+      - quick-check
+  full-build-manual:
+    when: pipeline.parameters.run_full_build
+    jobs:
+      - full-build:
+          matrix:
+            parameters:
+              target:
+                - pine64_ox64_defconfig
+                - pine64_ox64_full_defconfig
