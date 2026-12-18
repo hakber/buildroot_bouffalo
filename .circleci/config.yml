@@ -105,15 +105,15 @@ jobs:
           destination: images-<< parameters.target >>
 
 workflows:
-  circleci-backup:
+  checks:
     jobs:
       - quick-check
+  full-build-manual:
+    when: pipeline.parameters.run_full_build
+    jobs:
       - full-build:
           matrix:
             parameters:
               target:
                 - pine64_ox64_defconfig
                 - pine64_ox64_full_defconfig
-          requires:
-            - quick-check
-          when: << pipeline.parameters.run_full_build >>
